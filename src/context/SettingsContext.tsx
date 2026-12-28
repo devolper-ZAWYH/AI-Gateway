@@ -101,6 +101,7 @@ export const SettingsProvider = ({ children }: { children: React.ReactNode }) =>
       }));
     } catch (error) {
       console.error('Error setting autostart:', error);
+      throw error;
     }
   };
 

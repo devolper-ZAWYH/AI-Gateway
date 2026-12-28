@@ -12,7 +12,8 @@ export const test = base.extend<Fixtures>({
   electronApp: async ({}, use, testInfo) => {
     const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), `ai-gate-e2e-${testInfo.workerIndex}-`));
     const electronApp = await electron.launch({
-      args: ['.'],
+      // Fake capture devices: tests must never open the real microphone or camera.
+      args: ['.', '--use-fake-device-for-media-stream'],
       cwd: path.resolve(__dirname, '../..'),
       env: {
         ...process.env,

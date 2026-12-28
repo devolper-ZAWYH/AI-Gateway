@@ -48,6 +48,7 @@ export const SettingsPanel = ({ isCollapsed = false }: SettingsPanelProps) => {
   const [editingShortcut, setEditingShortcut] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [popupAllowlistCount, setPopupAllowlistCount] = useState<number | null>(null);
+  const [sitePermissionCount, setSitePermissionCount] = useState<number | null>(null);
   const { settings, updateSettings, setAutostart } = useSettings();
   const { shortcuts, resetAllShortcuts, applyShortcutPreset } = useShortcuts();
   const { tools } = useAITools();
@@ -87,6 +88,9 @@ export const SettingsPanel = ({ isCollapsed = false }: SettingsPanelProps) => {
       window.electronAPI?.getPopupAllowlistCount?.()
         .then(setPopupAllowlistCount)
         .catch(() => setPopupAllowlistCount(null));
+      window.electronAPI?.getSitePermissionCount?.()
+        .then(setSitePermissionCount)
+        .catch(() => setSitePermissionCount(null));
     } else {
       setAdvancedOpen(false);
     }
@@ -107,6 +111,27 @@ export const SettingsPanel = ({ isCollapsed = false }: SettingsPanelProps) => {
       toast({
         title: "Error",
         description: "Failed to clear the pop-up allowlist.",
+        variant: "destructive",
+        duration: 3000
+      });
+    }
+  };
+
+  const handleClearSitePermissions = async () => {
+    try {
+      const removed = await window.electronAPI?.clearSitePermissions?.() ?? 0;
+      setSitePermissionCount(0);
+      toast({
+        title: "Site Permissions Cleared",
+        description: removed > 0
+          ? `Removed ${removed} site ${removed === 1 ? 'permission' : 'permissions'}.`
+          : "There were no site permissions to remove.",
+        duration: 3000
+      });
+    } catch {
+      toast({
+        title: "Error",
+        description: "Failed to clear the site permissions.",
         variant: "destructive",
         duration: 3000
       });
@@ -349,7 +374,7 @@ export const SettingsPanel = ({ isCollapsed = false }: SettingsPanelProps) => {
                       } catch {
                         toast({
                           title: "Error",
-                          description: "Failed to update autostart setting.",
+                          description: "Failed to update autostart setting. It is only available in the installed app.",
                           variant: "destructive",
                           duration: 3000
                         });
@@ -397,6 +422,29 @@ export const SettingsPanel = ({ isCollapsed = false }: SettingsPanelProps) => {
                       >
                         <Trash2 className="h-4 w-4" />
                         Purge
+                      </Button>
+                    </div>
+                    <div className="flex items-center justify-between mt-4">
+                      <div className="space-y-1 pr-4">
+                        <Label>Site permissions</Label>
+                        <p className="text-xs text-muted-foreground">
+                          Clears which sites may use your microphone, camera or clipboard
+                          {sitePermissionCount !== null && sitePermissionCount > 0
+                            ? ` (${sitePermissionCount} allowed).`
+                            : '.'}
+                          {' '}Sites will have to ask you again.
+                        </p>
+                      </div>
+                      <Button
+                        data-testid="clear-site-permissions"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleClearSitePermissions}
+                        disabled={sitePermissionCount === 0}
+                        className="flex items-center gap-2 shrink-0"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        Clear
                       </Button>
                     </div>
                   </div>

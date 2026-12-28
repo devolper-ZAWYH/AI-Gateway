@@ -14,6 +14,8 @@ interface Window {
       openExternal: (url: string) => void;
       getPopupAllowlistCount: () => Promise<number>;
       clearPopupAllowlist: () => Promise<number>;
+      getSitePermissionCount: () => Promise<number>;
+      clearSitePermissions: () => Promise<number>;
     };
   }
 

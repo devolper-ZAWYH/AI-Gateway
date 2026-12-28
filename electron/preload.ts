@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getPopupAllowlistCount: () => ipcRenderer.invoke('get-popup-allowlist-count'),
   clearPopupAllowlist: () => ipcRenderer.invoke('clear-popup-allowlist'),
+  getSitePermissionCount: () => ipcRenderer.invoke('get-site-permission-count'),
+  clearSitePermissions: () => ipcRenderer.invoke('clear-site-permissions'),
   openExternal: (url: string) => {
     console.log('electronAPI.openExternal called with:', url);
     try {

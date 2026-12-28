@@ -7,6 +7,8 @@ import { Upload } from 'lucide-react';
 import { type AITool } from '@/types/AITool';
 import { getFaviconUrl } from '@/lib/favicon';
 import { ToolIcon } from '@/components/ToolIcon';
+import { toast } from '@/hooks/use-toast';
+import { isWebUrl } from '@/lib/toolUrl';
 import {
   Dialog,
   DialogContent,
@@ -62,6 +64,14 @@ export const EditToolForm = ({ tool, open, onOpenChange }: EditToolFormProps) =>
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isWebUrl(editedTool.url)) {
+      toast({
+        title: "Invalid address",
+        description: "Enter a full web address, such as https://example.com.",
+        variant: "destructive",
+      });
+      return;
+    }
     updateTool(editedTool);
     onOpenChange(false);
   };

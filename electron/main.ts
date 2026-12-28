@@ -1,9 +1,17 @@
 const { app, BrowserWindow, session, shell, Menu, Tray, nativeImage, ipcMain, systemPreferences, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { exec } = require('child_process');
 const { ALLOWED_OPEN_SCHEMES, getProviderPopupRoute }: typeof import('./popupRouting') = require('./popupRouting');
+const {
+  PROVIDER_PARTITION,
+  createUserGestureTracker,
+  describeSitePermissionRequest,
+  isAllowedProviderUrl,
+  sitePermissionKey,
+}: typeof import('./providerSecurity') = require('./providerSecurity');
 const { normalizeTrayIcon } = require('./trayIcon');
+
+type SitePermission = import('./providerSecurity').SitePermission;
 
 const isDevelopment = !app.isPackaged;
 const isE2E = process.env.AI_GATE_E2E === '1';
@@ -37,6 +45,13 @@ let mainWindow: any = null;
 let tray: any = null;
 let providerContextMenu: any = null;
 const pendingNativeMediaAccessRequests = new Map<string, Promise<boolean>>();
+const userGestures = createUserGestureTracker();
+
+// Site permissions answered with "Allow" or "Decline" last until the app quits.
+// "Always Allow" is saved in SITE_PERMISSIONS_FILE.
+const sessionAllowedSitePermissions = new Set<string>();
+const sessionDeclinedSitePermissions = new Set<string>();
+const pendingSitePermissionPrompts = new Map<string, Promise<boolean>>();
 
 type ShortcutMode = 'standard' | 'prefix';
 type KeyCombo = string[];
@@ -129,7 +144,8 @@ const getNativeMediaTypes = (permission: string, details: any): Array<'microphon
   if (permission === 'videoCapture' || permission === 'camera' || requestedTypes.includes('video') || details?.mediaType === 'video') {
     mediaTypes.add('camera');
   }
-  if (mediaTypes.size === 0) mediaTypes.add('microphone');
+  // Unknown media type: require both rather than guessing the less sensitive one.
+  if (mediaTypes.size === 0) mediaTypes.add('microphone').add('camera');
 
   return [...mediaTypes];
 };
@@ -173,51 +189,98 @@ const requestNativeMediaAccess = async (mediaTypes: Array<'microphone' | 'camera
   return true;
 };
 
-/** Configures persistent provider webviews to allow browser media prompts. */
+/** Returns true when the user already allowed a site to use a permission. */
+const isSitePermissionAllowed = (origin: string, permission: SitePermission) => {
+  const key = sitePermissionKey(origin, permission);
+  return sessionAllowedSitePermissions.has(key) || getAllowlist(SITE_PERMISSIONS_FILE).includes(key);
+};
+
+/** Asks the user whether a site may use the given permissions. */
+const promptForSitePermissions = async (origin: string, permissions: SitePermission[]) => {
+  const keys = permissions.map(permission => sitePermissionKey(origin, permission));
+  const opts = {
+    type: 'question' as const,
+    title: 'Allow access?',
+    message: describeSitePermissionRequest(origin, permissions),
+    detail: 'Only allow this if you trust the site and just asked it to do something that needs this.',
+    buttons: ['Allow', 'Always Allow', 'Decline'],
+    defaultId: 2,
+    cancelId: 2,
+  };
+  const parent = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+  const { response } = await (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts));
+
+  if (response !== 0 && response !== 1) {
+    keys.forEach(key => sessionDeclinedSitePermissions.add(key));
+    return false;
+  }
+  for (const key of keys) {
+    sessionDeclinedSitePermissions.delete(key);
+    sessionAllowedSitePermissions.add(key);
+    if (response === 1) addToAllowlist(SITE_PERMISSIONS_FILE, key);
+  }
+  return true;
+};
+
+/** Resolves a site's permission request, prompting only for what is not yet allowed. */
+const requestSitePermissions = (contents: any, origin: string, permissions: SitePermission[]) => {
+  const missing = permissions.filter(permission => !isSitePermissionAllowed(origin, permission));
+  if (missing.length === 0) return Promise.resolve(true);
+
+  // After a "Decline", only ask again if the user just interacted with the page,
+  // so a site cannot wear the user down with repeated prompts.
+  const wasDeclined = missing.some(permission => sessionDeclinedSitePermissions.has(sitePermissionKey(origin, permission)));
+  if (wasDeclined && !(contents && userGestures.isRecent(contents))) return Promise.resolve(false);
+
+  const promptKey = missing.map(permission => sitePermissionKey(origin, permission)).join(',');
+  const pendingPrompt = pendingSitePermissionPrompts.get(promptKey);
+  if (pendingPrompt) return pendingPrompt;
+
+  const prompt = promptForSitePermissions(origin, missing)
+    .finally(() => pendingSitePermissionPrompts.delete(promptKey));
+  pendingSitePermissionPrompts.set(promptKey, prompt);
+  return prompt;
+};
+
+/** Makes provider webviews ask the user before using the microphone, camera or clipboard. */
 const configureProviderPermissions = (providerSession: any) => {
   providerSession.setPermissionCheckHandler((_webContents: any, permission: string, requestingOrigin: string, details: any) => {
-    if (permission.startsWith('clipboard')) {
-      const url = requestingOrigin || getPermissionRequestUrl(details);
-      if (permission === 'clipboard-read') {
-        // Read is sensitive: require a verifiable HTTPS origin so embedded third-party
-        // iframes with an empty or non-HTTP origin cannot silently read the clipboard.
-        return isHttpUrl(url);
-      }
+    const url = requestingOrigin || getPermissionRequestUrl(details);
+    if (permission.startsWith('clipboard') && permission !== 'clipboard-read') {
       // Write variants (clipboard-write, clipboard-sanitized-write): grant for HTTPS or
       // empty origin (Electron webview quirk on some platforms). Session only serves
       // user-configured HTTPS AI tool URLs so empty origin is safe to allow.
       return url === '' || isHttpUrl(url);
     }
+
+    const origin = getPermissionOrigin(url);
+    if (!isHttpUrl(url) || !origin) return false;
+    if (permission === 'clipboard-read') return isSitePermissionAllowed(origin, permission);
     if (!isMediaPermission(permission)) return false;
 
-    const requestUrl = requestingOrigin || getPermissionRequestUrl(details);
-    const origin = getPermissionOrigin(requestUrl);
     const mediaTypes = getNativeMediaTypes(permission, details);
-    const result = isHttpUrl(requestUrl) && !!origin && hasNativeMediaAccess(mediaTypes);
-    return result;
+    return mediaTypes.every(mediaType => isSitePermissionAllowed(origin, mediaType)) && hasNativeMediaAccess(mediaTypes);
   });
 
-  providerSession.setPermissionRequestHandler((_webContents: any, permission: string, callback: (granted: boolean) => void, details: any) => {
-    if (permission.startsWith('clipboard')) {
-      const url = getPermissionRequestUrl(details);
-      callback(permission === 'clipboard-read' ? isHttpUrl(url) : url === '' || isHttpUrl(url));
+  providerSession.setPermissionRequestHandler((contents: any, permission: string, callback: (granted: boolean) => void, details: any) => {
+    // Media requests carry the asking frame's origin; an embedded frame must not
+    // borrow the permission of the page around it.
+    const url = details?.securityOrigin || getPermissionRequestUrl(details);
+    if (permission.startsWith('clipboard') && permission !== 'clipboard-read') {
+      callback(url === '' || isHttpUrl(url));
       return;
     }
-    if (!isMediaPermission(permission)) {
+
+    const origin = getPermissionOrigin(url);
+    const isMedia = isMediaPermission(permission);
+    if (!isHttpUrl(url) || !origin || (!isMedia && permission !== 'clipboard-read')) {
       callback(false);
       return;
     }
 
-    const requestUrl = getPermissionRequestUrl(details);
-    const origin = getPermissionOrigin(requestUrl);
-    const mediaTypes = getNativeMediaTypes(permission, details);
-
-    if (!isHttpUrl(requestUrl) || !origin) {
-      callback(false);
-      return;
-    }
-
-    requestNativeMediaAccess(mediaTypes)
+    const mediaTypes = isMedia ? getNativeMediaTypes(permission, details) : [];
+    requestSitePermissions(contents, origin, isMedia ? mediaTypes : ['clipboard-read'])
+      .then(granted => granted && requestNativeMediaAccess(mediaTypes))
       .then(granted => callback(granted))
       .catch(() => callback(false));
   });
@@ -591,7 +654,7 @@ function createWindow() {
   });
   
   // Create a persistent session for webviews to retain logins and permissions
-  configureProviderPermissions(session.fromPartition('persist:webtool'));
+  configureProviderPermissions(session.fromPartition(PROVIDER_PARTITION));
 
   // Handle window events
   mainWindow.on('close', (event: any) => {
@@ -763,54 +826,71 @@ function setStoredSettings(settings: any) {
   }
 }
 
-// Persistent allowlist of opener→destination domain pairs the user chose to "Always Allow"
-// for pop-ups. Each entry is keyed "openerHost>destHost". Stored in its own file so the
-// renderer's whole-object set-settings never clobbers it.
+// Persistent "Always Allow" lists. Each has its own file so the renderer's
+// whole-object set-settings never clobbers it.
+// Pop-ups: opener→destination domain pairs, keyed "openerHost>destHost".
+const POPUP_ALLOWLIST_FILE = 'popup-allowlist.json';
+// Microphone, camera and clipboard: keyed "origin|permission".
+const SITE_PERMISSIONS_FILE = 'site-permissions.json';
+
 function popupPairKey(openerHost: string, destHost: string): string {
   return `${openerHost}>${destHost}`;
 }
 
-function getPopupAllowlist(): string[] {
+function getAllowlist(fileName: string): string[] {
   try {
-    const allowlistPath = path.join(app.getPath('userData'), 'popup-allowlist.json');
+    const allowlistPath = path.join(app.getPath('userData'), fileName);
     if (fs.existsSync(allowlistPath)) {
       const parsed = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'));
       if (Array.isArray(parsed)) return parsed.filter((d: any) => typeof d === 'string');
     }
   } catch (error) {
-    console.error('Error reading popup allowlist:', error);
+    console.error(`Error reading ${fileName}:`, error);
   }
   return [];
 }
 
-function addPopupAllowlistPair(key: string) {
+function addToAllowlist(fileName: string, key: string) {
   try {
-    const list = getPopupAllowlist();
+    const list = getAllowlist(fileName);
     if (!list.includes(key)) {
       list.push(key);
-      const allowlistPath = path.join(app.getPath('userData'), 'popup-allowlist.json');
+      const allowlistPath = path.join(app.getPath('userData'), fileName);
       fs.writeFileSync(allowlistPath, JSON.stringify(list, null, 2));
     }
   } catch (error) {
-    console.error('Error writing popup allowlist:', error);
+    console.error(`Error writing ${fileName}:`, error);
   }
 }
 
-function clearPopupAllowlist(): number {
+function clearAllowlist(fileName: string): number {
   try {
-    const removed = getPopupAllowlist().length;
-    const allowlistPath = path.join(app.getPath('userData'), 'popup-allowlist.json');
+    const removed = getAllowlist(fileName).length;
+    const allowlistPath = path.join(app.getPath('userData'), fileName);
     if (fs.existsSync(allowlistPath)) fs.unlinkSync(allowlistPath);
     return removed;
   } catch (error) {
-    console.error('Error clearing popup allowlist:', error);
+    console.error(`Error clearing ${fileName}:`, error);
     return 0;
   }
 }
 
 // IPC handlers for the pop-up allowlist
-ipcMain.handle('get-popup-allowlist-count', () => getPopupAllowlist().length);
-ipcMain.handle('clear-popup-allowlist', () => clearPopupAllowlist());
+ipcMain.handle('get-popup-allowlist-count', () => getAllowlist(POPUP_ALLOWLIST_FILE).length);
+ipcMain.handle('clear-popup-allowlist', () => clearAllowlist(POPUP_ALLOWLIST_FILE));
+
+// IPC handlers for microphone, camera and clipboard permissions
+const getAllowedSitePermissions = () =>
+  new Set([...sessionAllowedSitePermissions, ...getAllowlist(SITE_PERMISSIONS_FILE)]);
+
+ipcMain.handle('get-site-permission-count', () => getAllowedSitePermissions().size);
+ipcMain.handle('clear-site-permissions', () => {
+  const removed = getAllowedSitePermissions().size;
+  sessionAllowedSitePermissions.clear();
+  sessionDeclinedSitePermissions.clear();
+  clearAllowlist(SITE_PERMISSIONS_FILE);
+  return removed;
+});
 
 // IPC handlers for settings
 ipcMain.handle('get-settings', () => {
@@ -835,30 +915,52 @@ ipcMain.handle('is-window-visible', () => {
   return !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible();
 });
 
-// Autostart functionality for Windows
-function setAutoStart(enabled: boolean) {
-  if (process.platform === 'win32') {
-    const appPath = process.execPath;
-    const appName = 'AI Gate';
-    
-    if (enabled) {
-      // Add to startup with --hidden flag
-      const command = `reg add "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v "${appName}" /t REG_SZ /d "\"${appPath}\" --hidden" /f`;
-      exec(command, (error: any) => {
-        if (error) {
-          console.error('Error setting autostart:', error);
-        }
+/**
+ * Chromium encrypts a cookie only when it is written, so logins saved by versions
+ * without cookie encryption would stay readable on disk. Rewrites them once.
+ */
+async function encryptStoredCookies() {
+  const markerPath = path.join(app.getPath('userData'), 'cookies-encrypted');
+  if (fs.existsSync(markerPath)) return;
+
+  const { cookies } = session.fromPartition(PROVIDER_PARTITION);
+  for (const cookie of await cookies.get({})) {
+    if (cookie.session) continue; // Never written to disk
+    try {
+      await cookies.set({
+        url: `${cookie.secure ? 'https' : 'http'}://${cookie.domain.replace(/^\./, '')}${cookie.path}`,
+        name: cookie.name,
+        value: cookie.value,
+        // Passing a domain would turn a host-only cookie into a subdomain-wide one
+        ...(cookie.hostOnly ? {} : { domain: cookie.domain }),
+        path: cookie.path,
+        secure: cookie.secure,
+        httpOnly: cookie.httpOnly,
+        sameSite: cookie.sameSite,
+        expirationDate: cookie.expirationDate,
       });
-    } else {
-      // Remove from startup
-      const command = `reg delete "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v "${appName}" /f`;
-      exec(command, (error: any) => {
-        if (error) {
-          console.error('Error removing autostart:', error);
-        }
-      });
+    } catch {
+      console.warn('Could not re-save a stored cookie; it stays as it was until its site renews it');
     }
   }
+  await cookies.flushStore();
+  fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+  fs.writeFileSync(markerPath, '');
+}
+
+// Autostart functionality for Windows
+function setAutoStart(enabled: boolean) {
+  if (process.platform !== 'win32') return;
+  if (!app.isPackaged) {
+    // From source there is no dev server at login, so the app could not load.
+    throw new Error('Autostart is only available in the installed app');
+  }
+  app.setLoginItemSettings({
+    openAtLogin: enabled,
+    name: 'AI Gate',
+    path: process.execPath,
+    args: ['--hidden'],
+  });
 }
 
 ipcMain.handle('set-autostart', (_event: any, enabled: boolean) => {
@@ -890,6 +992,21 @@ app.whenReady().then(async () => {
     contents.on('before-input-event', (event: any, input: any) => {
       handleShortcutInput(event, input);
     });
+    contents.on('input-event', (_event: any, input: any) => userGestures.record(contents, input.type));
+    contents.on('will-attach-webview', (event: any, webPreferences: any, params: any) => {
+      if (!isAllowedProviderUrl(params.src) || params.partition !== PROVIDER_PARTITION) {
+        console.warn('Blocked a webview with a disallowed address or session');
+        event.preventDefault();
+        return;
+      }
+      delete webPreferences.preload;
+      webPreferences.nodeIntegration = false;
+      webPreferences.nodeIntegrationInSubFrames = false;
+      webPreferences.nodeIntegrationInWorker = false;
+      webPreferences.contextIsolation = true;
+      webPreferences.sandbox = true;
+      webPreferences.webSecurity = true;
+    });
     installProviderContextMenu(contents);
 
     // Route Ctrl+scroll zoom gestures on webviews through the existing zoom system
@@ -901,15 +1018,20 @@ app.whenReady().then(async () => {
 
     const contentsType = contents.getType?.();
 
+    // A page may only hand a link to the user's browser right after a click or key press.
+    const openExternalAfterGesture = (url: string) => {
+      if (userGestures.consume(contents)) shell.openExternal(url);
+    };
+
     contents.setWindowOpenHandler(({ url }: { url: string }) => {
       if (contentsType === 'window') {
-        // Main app window: open externally
-        if (ALLOWED_OPEN_SCHEMES.some(s => url.toLowerCase().startsWith(s))) shell.openExternal(url);
+        // Sign-in windows (createWindow replaces this handler for the main app window)
+        if (ALLOWED_OPEN_SCHEMES.some(s => url.toLowerCase().startsWith(s))) openExternalAfterGesture(url);
         return { action: 'deny' };
       }
       const route = getProviderPopupRoute(url);
       if (route !== 'in-app') {
-        if (route === 'external') shell.openExternal(url);
+        if (route === 'external') openExternalAfterGesture(url);
         return { action: 'deny' };
       }
       return {
@@ -923,7 +1045,7 @@ app.whenReady().then(async () => {
           webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            partition: 'persist:webtool',
+            partition: PROVIDER_PARTITION,
           },
         },
       };
@@ -945,7 +1067,7 @@ app.whenReady().then(async () => {
       const pairKey = (openerHost && destHost) ? popupPairKey(openerHost, destHost) : '';
 
       // Skip the prompt for opener→destination pairs the user previously chose to always allow.
-      if (pairKey && getPopupAllowlist().includes(pairKey)) {
+      if (pairKey && getAllowlist(POPUP_ALLOWLIST_FILE).includes(pairKey)) {
         newWin.show();
         return;
       }
@@ -966,7 +1088,7 @@ app.whenReady().then(async () => {
         if (response === 0) {
           newWin.show();
         } else if (response === 1) {
-          if (pairKey) addPopupAllowlistPair(pairKey);
+          if (pairKey) addToAllowlist(POPUP_ALLOWLIST_FILE, pairKey);
           newWin.show();
         } else {
           newWin.close();
@@ -974,6 +1096,8 @@ app.whenReady().then(async () => {
       });
     });
   });
+
+  await encryptStoredCookies().catch((error: any) => console.error('Error encrypting stored cookies:', error));
 
   createWindow();
   if (!isE2E) createTray();

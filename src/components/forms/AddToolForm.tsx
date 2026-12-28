@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Bot, Upload } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
+import { isWebUrl } from '@/lib/toolUrl';
 
 // A simple helper that constructs a favicon URL from a site URL
 const getFaviconUrl = (url: string) => {
@@ -33,6 +34,15 @@ export const AddToolForm = ({ onClose }: AddToolFormProps) => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!isWebUrl(newTool.url)) {
+      toast({
+        title: "Invalid address",
+        description: "Enter a full web address, such as https://example.com.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     // Check for duplicate URL (ignoring case)
     const newToolUrlLower = newTool.url.trim().toLowerCase();
