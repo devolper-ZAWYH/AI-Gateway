@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version, productName } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const outputDir = path.join(root, 'release-builds');
+// The Windows installer tools cannot open files past 260 characters; the deepest one here needs about 100.
+const MAX_WINDOWS_ROOT_LENGTH = 150;
 
 const fail = message => {
   console.error(`\nSetup stopped: ${message}`);
@@ -114,6 +116,14 @@ const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 12)) fail(`Node.js 22.12 or newer is needed; this is ${process.version}.`);
 if (!fs.existsSync(path.join(root, 'node_modules', 'electron-builder'))) fail('run "npm ci" first.');
 
-if (process.platform === 'win32') setupWindows();
-else if (process.platform === 'darwin') setupMac();
-else fail('this setup supports Windows and macOS.');
+if (process.platform === 'win32' && root.length > MAX_WINDOWS_ROOT_LENGTH) {
+  fail(`this folder's path is too long for the installer tools. Move the project to your home folder: ${path.join(os.homedir(), 'AI-Gateway')}`);
+}
+
+try {
+  if (process.platform === 'win32') setupWindows();
+  else if (process.platform === 'darwin') setupMac();
+  else fail('this setup supports Windows and macOS.');
+} catch (error) {
+  fail(`${error.message}\nThe cause is in the output above.`);
+}
