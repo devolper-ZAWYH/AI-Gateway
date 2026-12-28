@@ -5,16 +5,16 @@ test('does not automatically reopen a dismissed release', async ({ appPage }) =>
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url === 'https://api.github.com/repos/inulute/ai-gate/releases/latest') {
+      if (url === 'https://api.github.com/repos/devolper-ZAWYH/AI-Gateway/releases/latest') {
         const version = localStorage.getItem('e2eLatestVersion');
         return new Response(JSON.stringify({
           tag_name: `v${version}`,
           body: 'Release notes',
-          html_url: `https://github.com/inulute/ai-gate/releases/tag/v${version}`,
+          html_url: `https://github.com/devolper-ZAWYH/AI-Gateway/releases/tag/v${version}`,
           published_at: '2026-07-22T00:00:00Z',
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      if (url.startsWith('https://raw.githubusercontent.com/inulute/ai-gate/main/release_notes/')) {
+      if (url.startsWith('https://raw.githubusercontent.com/devolper-ZAWYH/AI-Gateway/main/release_notes/')) {
         return new Response('', { status: 404 });
       }
       return originalFetch(input, init);

@@ -27,7 +27,7 @@ interface NotificationState {
 }
 
 class NotificationService {
-  private readonly GITHUB_REPO = 'inulute/ai-gate';
+  private readonly GITHUB_REPO = 'devolper-ZAWYH/AI-Gateway';
   private readonly JSDELIVR_BASE_URL = `https://cdn.jsdelivr.net/gh/${this.GITHUB_REPO}@main/notifications`;
   private readonly MANIFEST_URL = `${this.JSDELIVR_BASE_URL}/notification-manifest.json`;
   private readonly CHECK_INTERVAL = 60 * 60 * 1000; 

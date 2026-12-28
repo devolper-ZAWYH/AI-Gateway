@@ -204,8 +204,8 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "inulute",
-      "repo": "ai-gate"
+      "owner": "devolper-ZAWYH",
+      "repo": "AI-Gateway"
     }
   }
 }

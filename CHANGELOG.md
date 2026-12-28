@@ -13,6 +13,9 @@ All notable changes to AI Gate are documented here.
 - **Sites can only open your browser right after a click, tap or Enter**, one link each time.
 - **Provider views only load web addresses**, always in the provider session and without Node access. The add and edit forms now say so when an address is not valid.
 
+### Changed
+- Update checks and in-app notices now come from `devolper-ZAWYH/AI-Gateway` instead of the original project.
+
 ### Fixed
 - **Start with Windows** failed when the install path contained a space. Settings now also reports an error if the change could not be made.
 
