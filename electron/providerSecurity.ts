@@ -12,7 +12,7 @@ const SITE_PERMISSION_LABELS: Record<SitePermission, string> = {
 /** Matches Chromium's transient user activation window. */
 const USER_GESTURE_WINDOW_MS = 5000;
 
-const USER_GESTURE_INPUT_TYPES = new Set(['mouseDown', 'keyDown', 'rawKeyDown', 'gestureTap', 'touchEnd']);
+const USER_GESTURE_INPUT_TYPES = new Set(['mouseDown', 'enterKey', 'gestureTap', 'touchEnd']);
 
 /** Returns true for the addresses a provider webview may be created with. */
 export function isAllowedProviderUrl(url: string | undefined): boolean {
@@ -35,7 +35,7 @@ export function describeSitePermissionRequest(origin: string, permissions: SiteP
 }
 
 /**
- * Tracks real clicks, taps and key presses per page, so a page cannot open the
+ * Tracks real clicks, taps and Enter presses per page, so a page cannot open the
  * user's browser on its own. Each gesture pays for one external link.
  */
 export function createUserGestureTracker(now: () => number = Date.now) {

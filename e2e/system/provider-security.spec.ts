@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ElectronApplication, Page } from '@playwright/test';
+import os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/electronApp';
 import { createUserGestureTracker, describeSitePermissionRequest, isAllowedProviderUrl } from '../../electron/providerSecurity';
 import { isWebUrl } from '../../src/lib/toolUrl';
@@ -147,6 +149,66 @@ test('saves login cookies encrypted', async ({ electronApp, appPage }) => {
   expect(cookieFile.includes(marker)).toBe(false);
 });
 
+test('re-saving cookies from an older version keeps their scope', async () => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-gate-e2e-cookies-'));
+  const launch = async () => {
+    const app = await electron.launch({
+      args: ['.'],
+      cwd: path.resolve(__dirname, '../..'),
+      env: {
+        ...process.env,
+        AI_GATE_E2E: '1',
+        AI_GATE_E2E_DEV_SERVER_URL: 'http://127.0.0.1:5173',
+        AI_GATE_E2E_USER_DATA_DIR: userDataDir,
+        NODE_ENV: 'development',
+      },
+    });
+    await app.firstWindow();
+    return app;
+  };
+  /** Reads or writes cookies with every attribute, including the partition. */
+  const cookieCommand = (app: ElectronApplication, command: string, params: object = {}) =>
+    app.evaluate(async ({ WebContentsView }, { command, params }) => {
+      const view = new WebContentsView({ webPreferences: { partition: 'persist:webtool' } });
+      await view.webContents.loadURL('about:blank');
+      view.webContents.debugger.attach('1.3');
+      const result = await view.webContents.debugger.sendCommand(command, params);
+      view.webContents.close();
+      return result as { cookies: { name: string }[] };
+    }, { command, params });
+  const readCookies = async (app: ElectronApplication) =>
+    (await cookieCommand(app, 'Network.getAllCookies')).cookies.sort((a, b) => a.name.localeCompare(b.name));
+
+  try {
+    const base = { url: 'https://site.test/', value: 'OLD-VALUE', secure: true, expires: Math.floor(Date.now() / 1000) + 86400 };
+    const oldApp = await launch();
+    await cookieCommand(oldApp, 'Network.setCookies', { cookies: [
+      { ...base, name: 'host-only', httpOnly: true, sameSite: 'Lax' },
+      { ...base, name: 'partitioned', sameSite: 'None', partitionKey: { topLevelSite: 'https://parent.test', hasCrossSiteAncestor: true } },
+      { ...base, name: 'wide', domain: '.site.test' },
+    ] });
+    const before = await readCookies(oldApp);
+    expect(before.map(cookie => cookie.name)).toEqual(['host-only', 'partitioned', 'wide']);
+    await oldApp.close();
+
+    // Put the profile in the state an older version leaves behind: plain-text values.
+    const cookieFile = path.join(userDataDir, 'Partitions', 'webtool', 'Network', 'Cookies');
+    const database = new DatabaseSync(cookieFile);
+    database.exec("UPDATE cookies SET value = 'OLD-VALUE', encrypted_value = X''");
+    database.close();
+    expect((await fs.readFile(cookieFile)).includes('OLD-VALUE')).toBe(true);
+    await fs.rm(path.join(userDataDir, 'cookies-encrypted'));
+    const newApp = await launch();
+    await expect.poll(() => fs.access(path.join(userDataDir, 'cookies-encrypted')).then(() => true, () => false)).toBe(true);
+    expect(await readCookies(newApp)).toEqual(before);
+    await expect.poll(() => newApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    await newApp.close();
+    expect((await fs.readFile(cookieFile)).includes('OLD-VALUE')).toBe(false);
+  } finally {
+    await fs.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 test('accepts only web addresses for tools', () => {
   for (const url of ['https://chatgpt.com', 'http://localhost:3000']) {
     expect(isWebUrl(url)).toBe(true);
@@ -162,7 +224,7 @@ test('a click expires and pays for one link', () => {
   let time = 0;
   const gestures = createUserGestureTracker(() => time);
   const page = {};
-  gestures.record(page, 'mouseMove');
+  for (const ignored of ['mouseMove', 'keyDown', 'rawKeyDown', 'char']) gestures.record(page, ignored);
   expect(gestures.consume(page)).toBe(false);
   gestures.record(page, 'mouseDown');
   expect(gestures.consume(page)).toBe(true);

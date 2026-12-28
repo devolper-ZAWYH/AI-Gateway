@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, shell, Menu, Tray, nativeImage, ipcMain, systemPreferences, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, shell, Menu, Tray, nativeImage, ipcMain, systemPreferences, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { ALLOWED_OPEN_SCHEMES, getProviderPopupRoute }: typeof import('./popupRouting') = require('./popupRouting');
@@ -918,34 +918,51 @@ ipcMain.handle('is-window-visible', () => {
 /**
  * Chromium encrypts a cookie only when it is written, so logins saved by versions
  * without cookie encryption would stay readable on disk. Rewrites them once.
+ * Uses the DevTools protocol because session.cookies does not expose a cookie's
+ * partition, and re-saving without it would create a second, wider cookie.
+ * (Network.*, not Storage.*: the latter reads the default session's cookies.)
  */
 async function encryptStoredCookies() {
-  const markerPath = path.join(app.getPath('userData'), 'cookies-encrypted');
+  const userDataPath = app.getPath('userData');
+  const markerPath = path.join(userDataPath, 'cookies-encrypted');
   if (fs.existsSync(markerPath)) return;
 
-  const { cookies } = session.fromPartition(PROVIDER_PARTITION);
-  for (const cookie of await cookies.get({})) {
-    if (cookie.session) continue; // Never written to disk
-    try {
-      await cookies.set({
-        url: `${cookie.secure ? 'https' : 'http'}://${cookie.domain.replace(/^\./, '')}${cookie.path}`,
-        name: cookie.name,
-        value: cookie.value,
-        // Passing a domain would turn a host-only cookie into a subdomain-wide one
-        ...(cookie.hostOnly ? {} : { domain: cookie.domain }),
-        path: cookie.path,
-        secure: cookie.secure,
-        httpOnly: cookie.httpOnly,
-        sameSite: cookie.sameSite,
-        expirationDate: cookie.expirationDate,
-      });
-    } catch {
-      console.warn('Could not re-save a stored cookie; it stays as it was until its site renews it');
-    }
+  const partitionFolder = PROVIDER_PARTITION.replace('persist:', '');
+  if (!fs.existsSync(path.join(userDataPath, 'Partitions', partitionFolder, 'Network', 'Cookies'))) {
+    // Fresh install: nothing was saved unencrypted
+    fs.mkdirSync(userDataPath, { recursive: true });
+    fs.writeFileSync(markerPath, '');
+    return;
   }
-  await cookies.flushStore();
-  fs.mkdirSync(path.dirname(markerPath), { recursive: true });
-  fs.writeFileSync(markerPath, '');
+
+  const view = new WebContentsView({ webPreferences: { partition: PROVIDER_PARTITION } });
+  try {
+    await view.webContents.loadURL('about:blank');
+    view.webContents.debugger.attach('1.3');
+    const { cookies } = await view.webContents.debugger.sendCommand('Network.getAllCookies');
+    for (const cookie of cookies) {
+      if (cookie.session) continue; // Never written to disk
+      // size and session are read-only; passing a domain would turn a host-only
+      // cookie into a subdomain-wide one.
+      const { size: _size, session: _session, domain, ...rest } = cookie;
+      const isHostOnly = !domain.startsWith('.');
+      try {
+        await view.webContents.debugger.sendCommand('Network.setCookies', {
+          cookies: [{
+            ...rest,
+            url: `${cookie.secure ? 'https' : 'http'}://${domain.replace(/^\./, '')}${cookie.path}`,
+            ...(isHostOnly ? {} : { domain }),
+          }],
+        });
+      } catch {
+        console.warn('Could not re-save a stored cookie; it stays as it was until its site renews it');
+      }
+    }
+    await session.fromPartition(PROVIDER_PARTITION).cookies.flushStore();
+    fs.writeFileSync(markerPath, '');
+  } finally {
+    view.webContents.close();
+  }
 }
 
 // Autostart functionality for Windows
@@ -989,10 +1006,12 @@ app.whenReady().then(async () => {
   // Register the web-contents listener BEFORE createWindow so it catches the
   // main BrowserWindow's webContents (created synchronously inside createWindow).
   app.on('web-contents-created', (_: any, contents: any) => {
+    contents.on('input-event', (_event: any, input: any) => userGestures.record(contents, input.type));
     contents.on('before-input-event', (event: any, input: any) => {
+      // Enter can follow a link; ordinary typing must not let a page open one
+      if (input.type === 'keyDown' && input.key === 'Enter') userGestures.record(contents, 'enterKey');
       handleShortcutInput(event, input);
     });
-    contents.on('input-event', (_event: any, input: any) => userGestures.record(contents, input.type));
     contents.on('will-attach-webview', (event: any, webPreferences: any, params: any) => {
       if (!isAllowedProviderUrl(params.src) || params.partition !== PROVIDER_PARTITION) {
         console.warn('Blocked a webview with a disallowed address or session');
@@ -1018,7 +1037,7 @@ app.whenReady().then(async () => {
 
     const contentsType = contents.getType?.();
 
-    // A page may only hand a link to the user's browser right after a click or key press.
+    // A page may only hand a link to the user's browser right after a click, tap or Enter.
     const openExternalAfterGesture = (url: string) => {
       if (userGestures.consume(contents)) shell.openExternal(url);
     };
