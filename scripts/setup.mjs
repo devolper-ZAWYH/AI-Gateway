@@ -39,7 +39,8 @@ const build = target => {
   runTool('typescript/bin/tsc', ['-p', 'tsconfig.electron.json']);
   runTool('typescript/bin/tsc', ['-p', 'tsconfig.preload.json']);
   runTool('vite/bin/vite.js', ['build'], { NODE_ENV: 'production', ELECTRON: 'true' });
-  runTool('electron-builder/cli.js', [...target, `--${process.arch}`, '--publish', 'never'], {
+  // Installed right away on this computer, so skip the slow compression used for downloads
+  runTool('electron-builder/cli.js', [...target, `--${process.arch}`, '-c.compression=store', '--publish', 'never'], {
     CSC_IDENTITY_AUTO_DISCOVERY: 'false',
   });
 };
