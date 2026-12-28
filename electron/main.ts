@@ -493,7 +493,7 @@ const detectAndEnableWayland = () => {
     process.env.WAYLAND_DISPLAY ||
     process.env.XDG_SESSION_TYPE === 'wayland' ||
     process.env.NIXOS_OZONE_WL === '1' ||
-    // Honour the modern Electron ≥28 hint env var (also set by the Flatpak)
+    // Honour the modern Electron ≥28 hint env var
     process.env.ELECTRON_OZONE_PLATFORM_HINT === 'auto' ||
     process.env.ELECTRON_OZONE_PLATFORM_HINT === 'wayland';
 

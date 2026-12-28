@@ -5,18 +5,17 @@
   "description": "Access all your AI tools seamlessly in one unified desktop application",
   "main": "dist-electron/main.js",
   "author": {
-    "name": "inulute",
-    "email": "connect@inulute.com",
-    "url": "https://inulute.com"
+    "name": "ZAWYH",
+    "url": "https://github.com/devolper-ZAWYH"
   },
   "license": "GPL-3.0-only",
-  "homepage": "https://github.com/inulute/ai-gate#readme",
+  "homepage": "https://github.com/devolper-ZAWYH/AI-Gateway#readme",
   "bugs": {
-    "url": "https://github.com/inulute/ai-gate/issues"
+    "url": "https://github.com/devolper-ZAWYH/AI-Gateway/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/inulute/ai-gate.git"
+    "url": "https://github.com/devolper-ZAWYH/AI-Gateway.git"
   },
   "keywords": [
     "ai",
@@ -29,6 +28,7 @@
     "electron"
   ],
   "scripts": {
+    "setup": "node scripts/setup.mjs",
     "start": "npm run electron:encrypt-cookies && electron .",
     "start-minimized": "npm run electron:encrypt-cookies && electron . --hidden",
     "dev": "vite",
@@ -109,8 +109,9 @@
     "vite": "^6.1.0"
   },
   "build": {
-    "appId": "com.inulute.aigate",
+    "appId": "com.zawyh.aigateway",
     "productName": "AI Gate",
+    "copyright": "Copyright © 2025 inulute, © 2026 ZAWYH. GPL-3.0-only.",
     "directories": {
       "output": "release-builds"
     },
@@ -188,7 +189,8 @@
       "executableArgs": [
         "--enable-features=WaylandWindowDecorations"
       ],
-      "artifactName": "${productName}-${version}.${ext}"
+      "artifactName": "${productName}-${version}.${ext}",
+      "maintainer": "ZAWYH <devolper-ZAWYH@users.noreply.github.com>"
     },
     "appImage": {
       "license": "LICENSE",

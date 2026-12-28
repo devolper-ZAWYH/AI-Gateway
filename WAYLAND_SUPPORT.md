@@ -14,7 +14,7 @@ The app now detects Wayland sessions and automatically enables the necessary Chr
 WAYLAND_DISPLAY=wayland-0          # Standard Wayland indicator
 XDG_SESSION_TYPE=wayland           # XDG standard
 NIXOS_OZONE_WL=1                   # NixOS-specific
-ELECTRON_OZONE_PLATFORM_HINT=auto  # Modern Electron ≥28 hint (also set by Flatpak)
+ELECTRON_OZONE_PLATFORM_HINT=auto  # Modern Electron ≥28 hint
 ELECTRON_OZONE_PLATFORM_HINT=wayland
 ```
 

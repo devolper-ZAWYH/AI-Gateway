@@ -25,7 +25,6 @@ import {
 import {
   ChevronLeft,
   ChevronRight,
-  Heart,
   Layout,
   LayoutList,
   LayoutGrid,
@@ -373,22 +372,8 @@ export const Sidebar = () => {
           {/* Footer */}
           <div className="mt-auto pt-2">
             <Separator className="mb-2" />
-            <Button
-              variant="ghost"
-              className={cn(
-                "w-full text-left justify-start font-normal",
-                isCollapsed && "justify-center p-0 h-10 w-10"
-              )}
-              onClick={() => {
-                window.open('https://support.inulute.com', '_blank');
-              }}
-            >
-              <Heart className={cn("h-4 w-4 text-red-500 shrink-0", !isCollapsed && "mr-3")} />
-              {!isCollapsed && <span>Support Project</span>}
-            </Button>
-
             {/* Theme Toggle */}
-            <div className="mt-2">
+            <div>
               <Button
                 variant="ghost"
                 className={cn(

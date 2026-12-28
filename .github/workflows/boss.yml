@@ -135,7 +135,7 @@ jobs:
         run: |
           VERSION=$(node -e "console.log(require('./package.json').version)")
           PRODUCT_NAME=$(node -e "console.log(require('./package.json').productName || 'AI Gate')")
-          APP_ID=$(node -e "console.log(require('./package.json').build && require('./package.json').build.appId || 'com.inulute.aigate')")
+          APP_ID=$(node -e "console.log(require('./package.json').build && require('./package.json').build.appId || 'com.zawyh.aigateway')")
           
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "product_name=$PRODUCT_NAME" >> $GITHUB_OUTPUT
